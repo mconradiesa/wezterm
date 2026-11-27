@@ -1334,6 +1334,14 @@ pub fn derive_command_from_key_assignment(action: &KeyAssignment) -> Option<Comm
                 icon: None,
             }
         }
+        RenameTab => CommandDef {
+            brief: "Rename tab".into(),
+            doc: "Edits the title of the current tab in place in the tab bar".into(),
+            keys: vec![],
+            args: &[ArgType::ActiveTab],
+            menubar: &["Window"],
+            icon: Some("md_rename_box"),
+        },
         ScrollByPage(amount) => {
             let amount = amount.into_inner();
             if amount == -1.0 {
@@ -2124,6 +2132,7 @@ fn compute_default_actions() -> Vec<KeyAssignment> {
         ActivateWindowRelative(1),
         MoveTabRelative(-1),
         MoveTabRelative(1),
+        RenameTab,
         AdjustPaneSize(PaneDirection::Left, 1),
         AdjustPaneSize(PaneDirection::Right, 1),
         AdjustPaneSize(PaneDirection::Up, 1),

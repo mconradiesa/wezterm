@@ -1,7 +1,8 @@
 use crate::termwindow::{PaneInformation, TabInformation, UIItem, UIItemType};
-use config::{ConfigHandle, TabBarColors};
+use config::{ConfigHandle, TabBarColor, TabBarColors};
 use finl_unicode::grapheme_clusters::Graphemes;
 use mlua::FromLua;
+use mux::tab::TabId;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use termwiz::cell::{unicode_column_width, Cell, CellAttributes};
@@ -40,6 +41,18 @@ pub struct TabEntry {
     pub title: Line,
     x: usize,
     width: usize,
+}
+
+/// A tab title that is being edited in the tab bar
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabTitleEdit {
+    pub tab_id: TabId,
+    pub text: String,
+    /// The byte index of the cursor in `text`
+    pub cursor: usize,
+    /// Whether all of the text is selected, in which case
+    /// the cursor is at the end of the text
+    pub selected: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -297,6 +310,90 @@ fn compute_tab_title(
     }
 }
 
+/// Computes the title shown in place of the title of a tab that is
+/// being edited: the text being edited, with a block cursor, scrolled
+/// horizontally so that the cursor remains within `max_width` cells.
+/// When all of the text is selected, it is highlighted instead, and
+/// scrolled so that its end is visible.
+fn edit_title_text(edit: &TabTitleEdit, cursor_color: &TabBarColor, max_width: usize) -> TitleText {
+    let highlight = [
+        FormatItem::Background(FormatColor::Color(cursor_color.fg_color.into())),
+        FormatItem::Foreground(FormatColor::Color(cursor_color.bg_color.into())),
+    ];
+
+    if edit.selected && !edit.text.is_empty() {
+        let (visible, width) = fit_end(&edit.text, max_width.saturating_sub(2));
+        let mut items = vec![FormatItem::Text(" ".to_string())];
+        items.extend(highlight);
+        items.push(FormatItem::Text(visible));
+        items.push(FormatItem::ResetAttributes);
+        items.push(FormatItem::Text(" ".to_string()));
+        return TitleText {
+            items,
+            len: width + 2,
+            has_indeterminate: false,
+        };
+    }
+
+    let (before, after) = edit.text.split_at(edit.cursor);
+    // The cursor is drawn over the grapheme that follows it,
+    // or over a space when it is at the end of the text
+    let under_cursor = Graphemes::new(after).next().unwrap_or(" ");
+    let rest = after.get(under_cursor.len()..).unwrap_or("");
+
+    // Leave room for the padding either side of the text
+    let cursor_width = unicode_column_width(under_cursor, None).max(1);
+    let mut remaining = max_width.saturating_sub(2 + cursor_width);
+
+    // Prefer to show the text before the cursor, as that is
+    // where text is usually being typed
+    let (visible_before, before_width) = fit_end(before, remaining);
+    remaining -= before_width;
+
+    let mut visible_after = String::new();
+    for grapheme in Graphemes::new(rest) {
+        let width = unicode_column_width(grapheme, None);
+        if width > remaining {
+            break;
+        }
+        remaining -= width;
+        visible_after.push_str(grapheme);
+    }
+
+    let len = 2
+        + unicode_column_width(&visible_before, None)
+        + cursor_width
+        + unicode_column_width(&visible_after, None);
+
+    let mut items = vec![FormatItem::Text(format!(" {visible_before}"))];
+    items.extend(highlight);
+    items.push(FormatItem::Text(under_cursor.to_string()));
+    items.push(FormatItem::ResetAttributes);
+    items.push(FormatItem::Text(format!("{visible_after} ")));
+    TitleText {
+        items,
+        len,
+        has_indeterminate: false,
+    }
+}
+
+/// Returns as much of the end of `text` as fits within `max_width`
+/// cells, along with its width in cells
+fn fit_end(text: &str, max_width: usize) -> (String, usize) {
+    let graphemes: Vec<&str> = Graphemes::new(text).collect();
+    let mut start = graphemes.len();
+    let mut width = 0;
+    while start > 0 {
+        let grapheme_width = unicode_column_width(graphemes[start - 1], None);
+        if width + grapheme_width > max_width {
+            break;
+        }
+        width += grapheme_width;
+        start -= 1;
+    }
+    (graphemes[start..].concat(), width)
+}
+
 fn is_tab_hover(mouse_x: Option<usize>, x: usize, tab_title_len: usize) -> bool {
     return mouse_x
         .map(|mouse_x| mouse_x >= x && mouse_x < x + tab_title_len)
@@ -420,6 +517,8 @@ impl TabBarState {
     /// mouse_x is some if the mouse is on the same row as the tab bar.
     /// title_width is the total number of cell columns in the window.
     /// window allows access to the tabs associated with the window.
+    /// title_edit is some if a tab title is being edited, in which case
+    /// that tab shows the text being edited in place of its title.
     pub fn new(
         title_width: usize,
         mouse_x: Option<usize>,
@@ -429,8 +528,18 @@ impl TabBarState {
         config: &ConfigHandle,
         left_status: &str,
         right_status: &str,
+        title_edit: Option<&TabTitleEdit>,
     ) -> Self {
         let colors = colors.cloned().unwrap_or_else(TabBarColors::default);
+        let active_tab_color = colors.active_tab();
+
+        let title_for_tab =
+            |tab: &TabInformation, hover: bool, tab_max_width: usize| match title_edit {
+                Some(edit) if edit.tab_id == tab.tab_id => {
+                    edit_title_text(edit, &active_tab_color, tab_max_width)
+                }
+                _ => compute_tab_title(tab, tab_info, pane_info, config, hover, tab_max_width),
+            };
 
         let active_cell_attrs = colors.active_tab().as_cell_attributes();
         let inactive_hover_attrs = colors.inactive_tab_hover().as_cell_attributes();
@@ -474,14 +583,7 @@ impl TabBarState {
                     if tab.is_active {
                         active_tab_no = tab.tab_index;
                     }
-                    compute_tab_title(
-                        tab,
-                        tab_info,
-                        pane_info,
-                        config,
-                        false,
-                        config.tab_max_width,
-                    )
+                    title_for_tab(tab, false, config.tab_max_width)
                 })
                 .collect()
         } else {
@@ -550,14 +652,7 @@ impl TabBarState {
 
             // Recompute the title so that it factors in both the hover state
             // and the adjusted maximum tab width based on available space.
-            let tab_title = compute_tab_title(
-                &tab_info[tab_idx],
-                tab_info,
-                pane_info,
-                config,
-                hover,
-                tab_width_max,
-            );
+            let tab_title = title_for_tab(&tab_info[tab_idx], hover, tab_width_max);
 
             let cell_attrs = if active {
                 &active_cell_attrs
@@ -823,4 +918,101 @@ pub fn parse_status_text(text: &str, default_cell: CellAttributes) -> Line {
     });
     flush_print(&mut print_buffer, &mut cells, &pen);
     Line::from_cells(cells, SEQ_ZERO)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    fn edit(text: &str, cursor: usize) -> TabTitleEdit {
+        TabTitleEdit {
+            tab_id: 0,
+            text: text.to_string(),
+            cursor,
+            selected: false,
+        }
+    }
+
+    fn edit_selected(text: &str) -> TabTitleEdit {
+        TabTitleEdit {
+            selected: true,
+            ..edit(text, text.len())
+        }
+    }
+
+    /// Returns the plain text of an edited title, with the grapheme
+    /// under the cursor surrounded by `[` and `]`
+    fn edit_title(edit: &TabTitleEdit, max_width: usize) -> (String, usize) {
+        let title = edit_title_text(edit, &TabBarColor::default(), max_width);
+        let mut text = String::new();
+        let mut in_cursor = false;
+        for item in &title.items {
+            match item {
+                FormatItem::Background(_) => {
+                    text.push('[');
+                    in_cursor = true;
+                }
+                FormatItem::ResetAttributes if in_cursor => {
+                    text.push(']');
+                    in_cursor = false;
+                }
+                FormatItem::Text(t) => text.push_str(t),
+                _ => {}
+            }
+        }
+        (text, title.len)
+    }
+
+    #[test]
+    fn edit_title_shows_cursor() {
+        assert_eq!(edit_title(&edit("", 0), 16), (" [ ] ".to_string(), 3));
+        assert_eq!(edit_title(&edit("abc", 3), 16), (" abc[ ] ".to_string(), 6));
+        assert_eq!(edit_title(&edit("abc", 1), 16), (" a[b]c ".to_string(), 5));
+        assert_eq!(edit_title(&edit("abc", 0), 16), (" [a]bc ".to_string(), 5));
+    }
+
+    #[test]
+    fn edit_title_highlights_selection() {
+        assert_eq!(
+            edit_title(&edit_selected("abc"), 16),
+            (" [abc] ".to_string(), 5)
+        );
+        // The end of the text is shown when it doesn't all fit
+        assert_eq!(
+            edit_title(&edit_selected("0123456789"), 8),
+            (" [456789] ".to_string(), 8)
+        );
+        // With no text, there is nothing to highlight, so show the cursor
+        assert_eq!(edit_title(&edit_selected(""), 16), (" [ ] ".to_string(), 3));
+    }
+
+    #[test]
+    fn edit_title_scrolls_to_keep_cursor_visible() {
+        let text = "0123456789";
+        // 8 cells: 2 for padding, 1 for the cursor, 5 for text
+        assert_eq!(
+            edit_title(&edit(text, 10), 8),
+            (" 56789[ ] ".to_string(), 8)
+        );
+        assert_eq!(edit_title(&edit(text, 0), 8), (" [0]12345 ".to_string(), 8));
+        assert_eq!(edit_title(&edit(text, 5), 8), (" 01234[5] ".to_string(), 8));
+    }
+
+    #[test]
+    fn edit_title_with_wide_and_multibyte_text() {
+        // Each of these is two cells wide
+        let text = "日本語";
+        assert_eq!(
+            edit_title(&edit(text, 3), 16),
+            (" 日[本]語 ".to_string(), 8)
+        );
+        // Only one wide grapheme fits before the cursor at the end
+        assert_eq!(edit_title(&edit(text, 9), 6), (" 語[ ] ".to_string(), 5));
+        // Combining sequences are treated as a single grapheme
+        let text = "e\u{301}x";
+        assert_eq!(
+            edit_title(&edit(text, 0), 16),
+            (" [e\u{301}]x ".to_string(), 4)
+        );
+    }
 }

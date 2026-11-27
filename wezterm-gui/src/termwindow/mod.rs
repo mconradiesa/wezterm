@@ -83,6 +83,7 @@ pub mod render;
 pub mod resize;
 mod selection;
 pub mod spawn;
+mod tabrename;
 pub mod webgpu;
 use crate::spawn::SpawnWhere;
 use prevcursor::PrevCursorPos;
@@ -540,6 +541,13 @@ impl TermWindow {
 
             for state in self.pane_state.borrow_mut().values_mut() {
                 state.mouse_terminal_coords.take();
+            }
+
+            if let Some(modal) = self.get_modal() {
+                if let Some(editor) = modal.downcast_ref::<tabrename::TabTitleEditor>() {
+                    // Losing focus ends editing, as clicking elsewhere does
+                    editor.commit(self);
+                }
             }
         }
 
@@ -1989,6 +1997,21 @@ impl TermWindow {
             None => false,
         };
 
+        // Show the text of a tab title that is being edited, if any,
+        // and stop editing if that tab has gone away
+        let title_edit = self.get_modal().and_then(|modal| {
+            modal
+                .downcast_ref::<tabrename::TabTitleEditor>()
+                .map(|editor| editor.edit())
+        });
+        let title_edit = title_edit.filter(|edit| {
+            let exists = tabs.iter().any(|tab| tab.tab_id == edit.tab_id);
+            if !exists {
+                self.cancel_modal();
+            }
+            exists
+        });
+
         let new_tab_bar = TabBarState::new(
             self.dimensions.pixel_width / self.render_metrics.cell_size.width as usize,
             if hovering_in_tab_bar {
@@ -2002,6 +2025,7 @@ impl TermWindow {
             &self.config,
             &self.left_status,
             &self.right_status,
+            title_edit.as_ref(),
         );
         if new_tab_bar != self.tab_bar {
             self.tab_bar = new_tab_bar;
@@ -2273,6 +2297,44 @@ impl TermWindow {
         self.update_scrollbar();
 
         Ok(())
+    }
+
+    /// Starts editing the title of the tab at `tab_idx` in place in the
+    /// tab bar, or the title of the active tab if `tab_idx` is `None`.
+    fn start_tab_rename(&mut self, tab_idx: Option<usize>) {
+        if !self.show_tab_bar {
+            log::warn!("RenameTab: tabs can only be renamed while the tab bar is shown");
+            return;
+        }
+
+        let mux = Mux::get();
+        let tab = match mux.get_window(self.mux_window_id).and_then(|window| {
+            window
+                .get_tab_at_idx(tab_idx.unwrap_or_else(|| window.get_active_tab_idx()))
+                .cloned()
+        }) {
+            Some(tab) => tab,
+            None => return,
+        };
+
+        // Start with the title that is shown for the tab: its own,
+        // or the title of its active pane if it doesn't have one
+        let title = tab.get_title();
+        let had_title = !title.is_empty();
+        let text = if had_title {
+            title
+        } else {
+            tab.get_active_pane()
+                .map(|pane| pane.get_title())
+                .unwrap_or_default()
+        };
+
+        self.set_modal(Rc::new(tabrename::TabTitleEditor::new(
+            tab.tab_id(),
+            text,
+            had_title,
+        )));
+        self.update_title();
     }
 
     fn show_input_selector(&mut self, args: &config::keyassignment::InputSelector) {
@@ -2770,6 +2832,7 @@ impl TermWindow {
             ReloadConfiguration => config::reload(),
             MoveTab(n) => self.move_tab(*n)?,
             MoveTabRelative(n) => self.move_tab_relative(*n)?,
+            RenameTab => self.start_tab_rename(None),
             ScrollByPage(n) => self.scroll_by_page(**n, pane)?,
             ScrollByLine(n) => self.scroll_by_line(*n, pane)?,
             ScrollByCurrentEventWheelDelta => self.scroll_by_current_event_wheel_delta(pane)?,

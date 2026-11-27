@@ -1,5 +1,5 @@
 //! Key handling for single line text inputs that are drawn by the GUI,
-//! such as the copy mode search pattern.
+//! such as the copy mode search pattern and inline tab renaming.
 use termwiz::lineedit::{LineEditBuffer, Movement};
 use wezterm_term::{KeyCode, KeyModifiers};
 
@@ -82,6 +82,43 @@ pub fn apply_line_edit_key(
     }
 }
 
+/// Applies an editing key press to `line` while all of its text is
+/// selected, with the cursor at the end of the text.
+///
+/// Keys that insert text replace the selected text, and keys that delete
+/// text delete all of it.  Keys that move the cursor leave it at the start
+/// of the text if they move backwards, or at the end otherwise.
+///
+/// The selection ends unless `LineEditOutcome::NotHandled` is returned.
+pub fn apply_line_edit_key_to_selection(
+    line: &mut LineEditBuffer,
+    key: KeyCode,
+    mods: KeyModifiers,
+) -> LineEditOutcome {
+    // Determine the effect of the key by applying it to a copy of the line
+    let text = line.get_line().to_string();
+    let mut edited = LineEditBuffer::new(&text, text.len());
+    let outcome = apply_line_edit_key(&mut edited, key, mods);
+    match outcome {
+        LineEditOutcome::NotHandled => {}
+        LineEditOutcome::Edited => {
+            // Text inserted with the cursor at the end is appended,
+            // whereas any other edit is a deletion
+            let inserted = edited.get_line().get(text.len()..).unwrap_or("");
+            line.set_line_and_cursor(inserted, inserted.len());
+        }
+        LineEditOutcome::Moved => {
+            let cursor = if edited.get_cursor() < text.len() {
+                0
+            } else {
+                text.len()
+            };
+            line.set_line_and_cursor(&text, cursor);
+        }
+    }
+    outcome
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -133,6 +170,68 @@ mod test {
         // Movement is by grapheme, not by byte
         let left = [(KeyCode::LeftArrow, KeyModifiers::NONE)];
         assert_eq!(edit("aé", 3, &left), ("aé".to_string(), 1));
+    }
+
+    /// As for `edit`, but with all of the text selected
+    fn edit_selected(text: &str, key: KeyCode, mods: KeyModifiers) -> (String, usize) {
+        let mut line = LineEditBuffer::new(text, text.len());
+        apply_line_edit_key_to_selection(&mut line, key, mods);
+        (line.get_line().to_string(), line.get_cursor())
+    }
+
+    #[test]
+    fn typing_replaces_selection() {
+        assert_eq!(
+            edit_selected("abc", KeyCode::Char('x'), KeyModifiers::NONE),
+            ("x".to_string(), 1)
+        );
+        assert_eq!(
+            edit_selected("abc", KeyCode::Char('é'), KeyModifiers::SHIFT),
+            ("é".to_string(), 2)
+        );
+    }
+
+    #[test]
+    fn deleting_removes_selection() {
+        for (key, mods) in [
+            (KeyCode::Backspace, KeyModifiers::NONE),
+            (KeyCode::Delete, KeyModifiers::NONE),
+            (KeyCode::Char('W'), KeyModifiers::CTRL),
+            (KeyCode::Char('K'), KeyModifiers::CTRL),
+        ] {
+            assert_eq!(
+                edit_selected("one two", key.clone(), mods),
+                (String::new(), 0),
+                "{key:?} {mods:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn moving_ends_selection() {
+        for (key, mods, cursor) in [
+            (KeyCode::LeftArrow, KeyModifiers::NONE, 0),
+            (KeyCode::LeftArrow, KeyModifiers::CTRL, 0),
+            (KeyCode::Home, KeyModifiers::NONE, 0),
+            (KeyCode::RightArrow, KeyModifiers::NONE, 7),
+            (KeyCode::End, KeyModifiers::NONE, 7),
+        ] {
+            assert_eq!(
+                edit_selected("one two", key.clone(), mods),
+                ("one two".to_string(), cursor),
+                "{key:?} {mods:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_keys_keep_selection() {
+        let mut line = LineEditBuffer::new("abc", 3);
+        assert_eq!(
+            apply_line_edit_key_to_selection(&mut line, KeyCode::Enter, KeyModifiers::NONE),
+            LineEditOutcome::NotHandled
+        );
+        assert_eq!((line.get_line(), line.get_cursor()), ("abc", 3));
     }
 
     #[test]
