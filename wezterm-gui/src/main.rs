@@ -41,6 +41,7 @@ mod download;
 mod frontend;
 mod glyphcache;
 mod inputmap;
+mod lineedit;
 mod overlay;
 mod quad;
 mod renderstate;

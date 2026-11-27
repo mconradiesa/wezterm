@@ -1,3 +1,4 @@
+use crate::lineedit::{apply_line_edit_key, LineEditOutcome};
 use crate::selection::{SelectionCoordinate, SelectionRange, SelectionX};
 use crate::termwindow::keyevent::KeyTableArgs;
 use crate::termwindow::{TermWindow, TermWindowNotif};
@@ -21,7 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use termwiz::cell::{Cell, CellAttributes};
 use termwiz::color::AnsiColor;
-use termwiz::lineedit::{LineEditBuffer, Movement};
+use termwiz::lineedit::LineEditBuffer;
 use termwiz::surface::{CursorVisibility, SequenceNo, SEQ_ZERO};
 use unicode_segmentation::*;
 use url::Url;
@@ -1156,76 +1157,8 @@ impl Pane for CopyOverlay {
         }
 
         if render.editing_search {
-            match (key, mods) {
-                (KeyCode::Char(c), KeyModifiers::NONE)
-                | (KeyCode::Char(c), KeyModifiers::SHIFT) => {
-                    // Type to add to the pattern
-                    render.search_line.insert_char(c);
-
-                    render.schedule_update_search();
-                }
-                (KeyCode::Char('H'), KeyModifiers::CTRL)
-                | (KeyCode::Backspace, KeyModifiers::NONE) => {
-                    render
-                        .search_line
-                        .kill_text(Movement::BackwardChar(1), Movement::BackwardChar(1));
-
-                    render.schedule_update_search();
-                }
-                (KeyCode::Delete, KeyModifiers::NONE) => {
-                    render
-                        .search_line
-                        .kill_text(Movement::ForwardChar(1), Movement::None);
-
-                    render.schedule_update_search();
-                }
-                (KeyCode::Backspace, KeyModifiers::ALT)
-                | (KeyCode::Char('W'), KeyModifiers::CTRL) => {
-                    render
-                        .search_line
-                        .kill_text(Movement::BackwardWord(1), Movement::BackwardWord(1));
-
-                    render.schedule_update_search();
-                }
-                (KeyCode::Backspace, KeyModifiers::SUPER) => {
-                    render
-                        .search_line
-                        .kill_text(Movement::StartOfLine, Movement::StartOfLine);
-
-                    render.schedule_update_search();
-                }
-                (KeyCode::Char('K'), KeyModifiers::CTRL) => {
-                    render
-                        .search_line
-                        .kill_text(Movement::EndOfLine, Movement::EndOfLine);
-
-                    render.schedule_update_search();
-                }
-                (KeyCode::Char('B'), KeyModifiers::CTRL)
-                | (KeyCode::ApplicationLeftArrow, KeyModifiers::NONE)
-                | (KeyCode::LeftArrow, KeyModifiers::NONE) => {
-                    render.search_line.exec_movement(Movement::BackwardChar(1));
-                }
-                (KeyCode::Char('F'), KeyModifiers::CTRL)
-                | (KeyCode::ApplicationRightArrow, KeyModifiers::NONE)
-                | (KeyCode::RightArrow, KeyModifiers::NONE) => {
-                    render.search_line.exec_movement(Movement::ForwardChar(1));
-                }
-                (KeyCode::ApplicationLeftArrow, KeyModifiers::CTRL)
-                | (KeyCode::LeftArrow, KeyModifiers::CTRL) => {
-                    render.search_line.exec_movement(Movement::BackwardWord(1));
-                }
-                (KeyCode::ApplicationRightArrow, KeyModifiers::CTRL)
-                | (KeyCode::RightArrow, KeyModifiers::CTRL) => {
-                    render.search_line.exec_movement(Movement::ForwardWord(1));
-                }
-                (KeyCode::Char('A'), KeyModifiers::CTRL) | (KeyCode::Home, KeyModifiers::NONE) => {
-                    render.search_line.exec_movement(Movement::StartOfLine);
-                }
-                (KeyCode::Char('E'), KeyModifiers::CTRL) | (KeyCode::End, KeyModifiers::NONE) => {
-                    render.search_line.exec_movement(Movement::EndOfLine);
-                }
-                _ => {}
+            if apply_line_edit_key(&mut render.search_line, key, mods) == LineEditOutcome::Edited {
+                render.schedule_update_search();
             }
         }
 
