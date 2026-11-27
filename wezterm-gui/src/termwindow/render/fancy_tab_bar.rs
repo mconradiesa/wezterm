@@ -10,6 +10,7 @@ use config::{Dimension, DimensionContext, TabBarColors};
 use std::rc::Rc;
 use wezterm_font::LoadedFont;
 use wezterm_term::color::{ColorAttribute, ColorPalette};
+use window::color::LinearRgba;
 use window::{IntegratedTitleButtonAlignment, IntegratedTitleButtonStyle};
 
 const X_BUTTON: &[Poly] = &[
@@ -405,6 +406,7 @@ impl crate::TermWindow {
                     }
                 }
                 TabBarItem::Tab { tab_idx, active } => {
+                    let hidden = self.tab_bar.hidden_tab_idx() == Some(tab_idx);
                     let mut elem = item_to_elem(item);
                     elem.max_width = Some(Dimension::Pixels(max_tab_width));
                     elem.content = match elem.content {
@@ -412,11 +414,32 @@ impl crate::TermWindow {
                         ElementContent::Poly { .. } => unreachable!(),
                         ElementContent::Children(mut kids) => {
                             if self.config.show_close_tab_button_in_tabs {
-                                kids.push(make_x_button(&font, &metrics, &colors, tab_idx, active));
+                                let x_button =
+                                    make_x_button(&font, &metrics, &colors, tab_idx, active);
+                                kids.push(if hidden {
+                                    x_button.hover_colors(None)
+                                } else {
+                                    x_button
+                                });
                             }
                             ElementContent::Children(kids)
                         }
                     };
+                    if hidden {
+                        // A tab that is being dragged leaves an empty space
+                        // behind.  It is laid out as normal, so that the
+                        // other tabs don't move, but drawn in the color of
+                        // the tab bar.  A transparent color can't be used for
+                        // its contents, as the alpha of the text color is not
+                        // used when rendering glyphs.
+                        elem = elem
+                            .colors(ElementColors {
+                                border: BorderColor::new(LinearRgba::TRANSPARENT),
+                                bg: LinearRgba::TRANSPARENT.into(),
+                                text: bar_colors.bg.clone(),
+                            })
+                            .hover_colors(None);
+                    }
                     left_eles.push(elem);
                 }
                 _ => left_eles.push(item_to_elem(item)),

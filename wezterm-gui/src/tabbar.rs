@@ -22,6 +22,9 @@ pub struct TabBarState {
     /// at which the tab bar should be rebuilt to advance to the next frame;
     /// None when no spinner is visible.
     next_progress_frame_due: Option<Instant>,
+    /// The index of a tab that is rendered as an empty space,
+    /// because it is being dragged to a new position.
+    hidden_tab_idx: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -314,6 +317,7 @@ impl TabBarState {
                 width: 1,
             }],
             next_progress_frame_due: None,
+            hidden_tab_idx: None,
         }
     }
 
@@ -323,6 +327,10 @@ impl TabBarState {
 
     pub fn items(&self) -> &[TabEntry] {
         &self.items
+    }
+
+    pub fn hidden_tab_idx(&self) -> Option<usize> {
+        self.hidden_tab_idx
     }
 
     pub fn next_progress_frame_due(&self) -> Option<Instant> {
@@ -420,6 +428,8 @@ impl TabBarState {
     /// mouse_x is some if the mouse is on the same row as the tab bar.
     /// title_width is the total number of cell columns in the window.
     /// window allows access to the tabs associated with the window.
+    /// hidden_tab_idx is some if a tab is being dragged, in which case
+    /// that tab is rendered as an empty space of the same width.
     pub fn new(
         title_width: usize,
         mouse_x: Option<usize>,
@@ -429,6 +439,7 @@ impl TabBarState {
         config: &ConfigHandle,
         left_status: &str,
         right_status: &str,
+        hidden_tab_idx: Option<usize>,
     ) -> Self {
         let colors = colors.cloned().unwrap_or_else(TabBarColors::default);
 
@@ -581,6 +592,24 @@ impl TabBarState {
                 },
             );
 
+            if hidden_tab_idx == Some(tab_idx) {
+                // The tab is being dragged, so leave an empty space of
+                // the same size in its place
+                tab_line = if config.use_fancy_tab_bar {
+                    // The fancy tab bar uses a proportional font, so keep
+                    // the text to preserve the width; it is drawn in the
+                    // color of the tab bar, so remove any colors from it.
+                    Line::from_text(
+                        &tab_line.as_str(),
+                        &CellAttributes::default(),
+                        SEQ_ZERO,
+                        None,
+                    )
+                } else {
+                    Line::from_cells(vec![black_cell.clone(); tab_line.len()], SEQ_ZERO)
+                };
+            }
+
             let title = tab_line.clone();
             if tab_line.len() > tab_width_max {
                 tab_line.resize(tab_width_max, SEQ_ZERO);
@@ -700,6 +729,7 @@ impl TabBarState {
             line,
             items,
             next_progress_frame_due: has_indeterminate_progress.then(next_spinner_frame_due),
+            hidden_tab_idx,
         }
     }
 
@@ -823,4 +853,159 @@ pub fn parse_status_text(text: &str, default_cell: CellAttributes) -> Line {
     });
     flush_print(&mut print_buffer, &mut cells, &pen);
     Line::from_cells(cells, SEQ_ZERO)
+}
+
+/// The horizontal extent of a tab in the tab bar, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabExtent {
+    pub tab_idx: usize,
+    pub x: usize,
+    pub width: usize,
+}
+
+/// Where a tab that is being dragged will be placed if it is dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabDropPosition {
+    /// The x position, in pixels, of the gap between tabs that the
+    /// dragged tab will be inserted into
+    pub x: usize,
+    /// The index that the dragged tab will have once it is moved
+    pub tab_idx: usize,
+}
+
+/// Computes where a tab that is being dragged will be placed if it is
+/// dropped with the mouse pointer at `pointer_x`.
+///
+/// `extents` must be ordered left to right, with each `tab_idx` matching
+/// its position in the slice, as is the case for the tabs in the tab bar.
+///
+/// The pointer selects the gap before the first tab whose midpoint is to
+/// the right of it.  Returns `None` if the pointer is too far beyond the
+/// first or last tab, or if dropping there would leave the dragged tab
+/// where it already is.
+pub fn tab_drop_position(
+    extents: &[TabExtent],
+    dragged_idx: usize,
+    pointer_x: usize,
+) -> Option<TabDropPosition> {
+    let first = extents.first()?;
+    let last = extents.last()?;
+    let dragged = extents.get(dragged_idx)?;
+    debug_assert!(extents
+        .iter()
+        .enumerate()
+        .all(|(idx, extent)| extent.tab_idx == idx));
+
+    // Allow a little slack beyond the first and last tabs, so that
+    // the ends of the tab bar can be targeted without precision
+    let slack = dragged.width / 2;
+    let end_x = last.x + last.width;
+    if pointer_x + slack < first.x || pointer_x > end_x + slack {
+        return None;
+    }
+
+    let gap = extents
+        .iter()
+        .position(|extent| pointer_x < extent.x + extent.width / 2)
+        .unwrap_or(extents.len());
+
+    // The gaps either side of the dragged tab would not move it
+    if gap == dragged_idx || gap == dragged_idx + 1 {
+        return None;
+    }
+
+    Some(TabDropPosition {
+        x: extents.get(gap).map(|extent| extent.x).unwrap_or(end_x),
+        // Removing the dragged tab shifts the tabs after it to the left
+        tab_idx: if gap > dragged_idx { gap - 1 } else { gap },
+    })
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// Builds contiguous extents from a list of tab widths
+    fn extents(widths: &[usize]) -> Vec<TabExtent> {
+        let mut x = 0;
+        widths
+            .iter()
+            .enumerate()
+            .map(|(tab_idx, &width)| {
+                let extent = TabExtent { tab_idx, x, width };
+                x += width;
+                extent
+            })
+            .collect()
+    }
+
+    fn drop_at(x: usize, tab_idx: usize) -> Option<TabDropPosition> {
+        Some(TabDropPosition { x, tab_idx })
+    }
+
+    #[test]
+    fn drop_beside_dragged_tab_does_not_move_it() {
+        let tabs = extents(&[100, 100, 100]);
+        // Anywhere between the midpoints of the neighbors of the
+        // dragged tab selects one of the gaps either side of it
+        for x in 50..150 {
+            assert_eq!(tab_drop_position(&tabs, 1, x + 1), None, "x={x}");
+        }
+    }
+
+    #[test]
+    fn drop_requires_crossing_neighbor_midpoint() {
+        let tabs = extents(&[100, 100, 100]);
+        // Into the right neighbor, but not past its midpoint
+        assert_eq!(tab_drop_position(&tabs, 0, 140), None);
+        // Past the midpoint of the right neighbor: insert after it
+        assert_eq!(tab_drop_position(&tabs, 0, 160), drop_at(200, 1));
+        // Past the midpoint of the left neighbor: insert before it
+        assert_eq!(tab_drop_position(&tabs, 2, 140), drop_at(100, 1));
+        assert_eq!(tab_drop_position(&tabs, 2, 160), None);
+    }
+
+    #[test]
+    fn drop_at_either_end() {
+        let tabs = extents(&[100, 100, 100]);
+        assert_eq!(tab_drop_position(&tabs, 2, 10), drop_at(0, 0));
+        assert_eq!(tab_drop_position(&tabs, 0, 290), drop_at(300, 2));
+        // Slightly beyond the last tab, eg: over the new tab button
+        assert_eq!(tab_drop_position(&tabs, 0, 340), drop_at(300, 2));
+    }
+
+    #[test]
+    fn drop_too_far_from_tabs_is_invalid() {
+        let tabs = extents(&[100, 100, 100]);
+        // Beyond half the width of the dragged tab past the last tab
+        assert_eq!(tab_drop_position(&tabs, 0, 351), None);
+
+        // Tabs that don't start at the left edge, eg: with a left status
+        let tabs: Vec<TabExtent> = tabs
+            .into_iter()
+            .map(|extent| TabExtent {
+                x: extent.x + 200,
+                ..extent
+            })
+            .collect();
+        assert_eq!(tab_drop_position(&tabs, 2, 160), drop_at(200, 0));
+        assert_eq!(tab_drop_position(&tabs, 2, 149), None);
+    }
+
+    #[test]
+    fn drop_with_unequal_widths() {
+        let tabs = extents(&[100, 20, 300]);
+        // The midpoint of the narrow tab is at 110
+        assert_eq!(tab_drop_position(&tabs, 0, 109), None);
+        assert_eq!(tab_drop_position(&tabs, 0, 111), drop_at(120, 1));
+        // The midpoint of the wide tab is at 270
+        assert_eq!(tab_drop_position(&tabs, 0, 271), drop_at(420, 2));
+        assert_eq!(tab_drop_position(&tabs, 2, 40), drop_at(0, 0));
+    }
+
+    #[test]
+    fn drop_with_no_tabs_or_unknown_tab() {
+        assert_eq!(tab_drop_position(&[], 0, 10), None);
+        assert_eq!(tab_drop_position(&extents(&[100]), 1, 10), None);
+    }
 }

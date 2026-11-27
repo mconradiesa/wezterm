@@ -223,6 +223,29 @@ return config
 ```
 
 
+# Tab Bar Mouse Actions
+
+The tab bar is not affected by `mouse_bindings`; it has the following
+built-in behavior:
+
+| Action                       | Effect |
+| ---------------------------- | ------ |
+| Left click on a tab          | Activates that tab |
+| Left drag on a tab           | Moves the tab to a new position, as with [MoveTab](lua/keyassignment/MoveTab.md); see below {{since('nightly', inline=True)}} |
+| Middle click on a tab        | Closes that tab |
+| Right click on a tab         | Shows the [Tab Navigator](lua/keyassignment/ShowTabNavigator.md) |
+| Click on the new tab button  | See [new-tab-button-click](lua/window-events/new-tab-button-click.md) |
+| Mouse wheel over the tab bar | Switches tabs when [mouse_wheel_scrolls_tabs](lua/config/mouse_wheel_scrolls_tabs.md) is enabled |
+
+{{since('nightly')}}
+
+While a tab is being dragged, a copy of it follows the mouse pointer and a
+marker is shown in the gap between the tabs where it will be placed.
+Releasing the mouse button moves the tab there.  The tab is left where it
+was if the button is released while no marker is shown, such as when the
+pointer is away from the tab bar, or if `Escape` is pressed or the window
+loses focus during the drag.
+
 # Available Actions
 
 See the [`KeyAssignment` reference](lua/keyassignment/index.md) for information

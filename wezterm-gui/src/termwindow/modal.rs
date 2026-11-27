@@ -3,7 +3,8 @@ use crate::TermWindow;
 use config::keyassignment::KeyAssignment;
 use downcast_rs::{impl_downcast, Downcast};
 use std::cell::Ref;
-use wezterm_term::{KeyCode, KeyModifiers, MouseEvent};
+use wezterm_term::{KeyCode, KeyModifiers};
+use window::MouseEvent;
 
 pub trait Modal: Downcast {
     fn perform_assignment(
@@ -13,7 +14,10 @@ pub trait Modal: Downcast {
     ) -> bool {
         false
     }
-    fn mouse_event(&self, event: MouseEvent, term_window: &mut TermWindow) -> anyhow::Result<()>;
+    /// Called for mouse events while the modal is active.
+    /// Returns true if the event was handled, in which case
+    /// it is not processed any further.
+    fn mouse_event(&self, event: MouseEvent, term_window: &mut TermWindow) -> anyhow::Result<bool>;
     fn key_down(
         &self,
         key: KeyCode,

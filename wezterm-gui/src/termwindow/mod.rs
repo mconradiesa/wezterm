@@ -83,6 +83,7 @@ pub mod render;
 pub mod resize;
 mod selection;
 pub mod spawn;
+mod tabdrag;
 pub mod webgpu;
 use crate::spawn::SpawnWhere;
 use prevcursor::PrevCursorPos;
@@ -540,6 +541,14 @@ impl TermWindow {
 
             for state in self.pane_state.borrow_mut().values_mut() {
                 state.mouse_terminal_coords.take();
+            }
+
+            // A tab drag can't be completed once the window loses focus
+            if self
+                .get_modal()
+                .map_or(false, |modal| modal.is::<tabdrag::TabDrag>())
+            {
+                self.cancel_modal();
             }
         }
 
@@ -1989,6 +1998,21 @@ impl TermWindow {
             None => false,
         };
 
+        // Hide the tab that is being dragged, if any.  If that tab has
+        // gone away then the drag can no longer be completed.
+        let dragged_tab_id = self.get_modal().and_then(|modal| {
+            modal
+                .downcast_ref::<tabdrag::TabDrag>()
+                .map(|drag| drag.tab_id())
+        });
+        let hidden_tab_idx = dragged_tab_id.and_then(|tab_id| {
+            let idx = tabs.iter().position(|tab| tab.tab_id == tab_id);
+            if idx.is_none() {
+                self.cancel_modal();
+            }
+            idx
+        });
+
         let new_tab_bar = TabBarState::new(
             self.dimensions.pixel_width / self.render_metrics.cell_size.width as usize,
             if hovering_in_tab_bar {
@@ -2002,6 +2026,7 @@ impl TermWindow {
             &self.config,
             &self.left_status,
             &self.right_status,
+            hidden_tab_idx,
         );
         if new_tab_bar != self.tab_bar {
             self.tab_bar = new_tab_bar;

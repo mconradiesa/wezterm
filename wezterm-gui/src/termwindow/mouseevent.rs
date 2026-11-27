@@ -1,4 +1,5 @@
 use crate::tabbar::TabBarItem;
+use crate::termwindow::tabdrag::TabDrag;
 use crate::termwindow::{
     GuiWin, MouseCapture, PositionedSplit, ScrollHit, TermWindowNotif, UIItem, UIItemType, TMB,
 };
@@ -187,6 +188,17 @@ impl super::TermWindow {
             _ => {}
         }
 
+        if let Some(modal) = self.get_modal() {
+            match modal.mouse_event(event.clone(), self) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(err) => {
+                    log::error!("Error dispatching mouse event to modal: {err:#}");
+                    return;
+                }
+            }
+        }
+
         let prior_ui_item = self.last_ui_item.clone();
 
         let ui_item = if matches!(self.current_mouse_capture, None | Some(MouseCapture::UI)) {
@@ -332,6 +344,50 @@ impl super::TermWindow {
         self.dragging.replace((item, start_event));
     }
 
+    fn drag_tab(
+        &mut self,
+        item: UIItem,
+        tab_idx: usize,
+        start_event: MouseEvent,
+        event: MouseEvent,
+    ) {
+        // Require the mouse to move a little before starting to drag,
+        // so that a slightly imprecise click doesn't start a drag
+        let threshold = (self.render_metrics.cell_size.width / 2).max(1);
+        let distance = (event.coords.x - start_event.coords.x)
+            .abs()
+            .max((event.coords.y - start_event.coords.y).abs());
+        if distance < threshold {
+            self.dragging.replace((item, start_event));
+            return;
+        }
+
+        let tab_id = match Mux::get()
+            .get_window(self.mux_window_id)
+            .and_then(|window| window.get_tab_at_idx(tab_idx).map(|tab| tab.tab_id()))
+        {
+            Some(tab_id) => tab_id,
+            None => return,
+        };
+        let title = self
+            .tab_bar
+            .items()
+            .iter()
+            .find(|entry| matches!(entry.item, TabBarItem::Tab { tab_idx: idx, .. } if idx == tab_idx))
+            .map(|entry| entry.title.as_str().into_owned())
+            .unwrap_or_default();
+
+        self.set_modal(Rc::new(TabDrag::new(
+            tab_id,
+            title,
+            item,
+            &start_event,
+            &event,
+        )));
+        // Hide the tab that is being dragged
+        self.update_title();
+    }
+
     fn drag_ui_item(
         &mut self,
         item: UIItem,
@@ -347,6 +403,9 @@ impl super::TermWindow {
             }
             UIItemType::ScrollThumb => {
                 self.drag_scroll_thumb(item, start_event, event, context);
+            }
+            UIItemType::TabBar(TabBarItem::Tab { tab_idx, .. }) => {
+                self.drag_tab(item, tab_idx, start_event, event);
             }
             _ => {
                 log::error!("drag not implemented for {:?}", item);
@@ -364,8 +423,14 @@ impl super::TermWindow {
     ) {
         self.last_ui_item.replace(item.clone());
         match item.item_type {
-            UIItemType::TabBar(item) => {
-                self.mouse_event_tab_bar(item, event, context);
+            UIItemType::TabBar(tab_bar_item) => {
+                if let (TabBarItem::Tab { .. }, WMEK::Press(MousePress::Left)) =
+                    (tab_bar_item, &event.kind)
+                {
+                    // Potentially starting to drag the tab to reorder it
+                    self.dragging.replace((item.clone(), event.clone()));
+                }
+                self.mouse_event_tab_bar(tab_bar_item, event, context);
             }
             UIItemType::AboveScrollThumb => {
                 self.mouse_event_above_scroll_thumb(item, pane, event, context);
