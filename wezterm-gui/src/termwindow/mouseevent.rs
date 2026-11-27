@@ -187,6 +187,17 @@ impl super::TermWindow {
             _ => {}
         }
 
+        if let Some(modal) = self.get_modal() {
+            match modal.mouse_event(event.clone(), self) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(err) => {
+                    log::error!("Error dispatching mouse event to modal: {err:#}");
+                    return;
+                }
+            }
+        }
+
         let prior_ui_item = self.last_ui_item.clone();
 
         let ui_item = if matches!(self.current_mouse_capture, None | Some(MouseCapture::UI)) {

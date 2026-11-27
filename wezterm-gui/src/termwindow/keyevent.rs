@@ -732,6 +732,11 @@ impl super::TermWindow {
                     return;
                 }
                 self.key_table_state.did_process_key();
+                if let Some(modal) = self.get_modal() {
+                    if modal.composed_text(&s, self) {
+                        return;
+                    }
+                }
                 if self.config.debug_key_events {
                     log::info!("send to pane string={:?}", s);
                 }
